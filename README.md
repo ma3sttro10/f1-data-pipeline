@@ -1,4 +1,4 @@
-# 🏎️ F1 Data Engineering Pipeline
+# F1 Data Engineering Pipeline
 
 [![Python](https://img.shields.io/badge/Python-3.11-blue.svg)](https://python.org)
 [![Apache Kafka](https://img.shields.io/badge/Apache%20Kafka-7.5-231F20.svg)](https://kafka.apache.org)
@@ -6,7 +6,7 @@
 [![Apache Airflow](https://img.shields.io/badge/Apache%20Airflow-2.8-017CEE.svg)](https://airflow.apache.org)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-15-316192.svg)](https://postgresql.org)
 [![Streamlit](https://img.shields.io/badge/Streamlit-1.32-FF4B4B.svg)](https://streamlit.io)
-[![Docker](https://img.shields.io/badge/Docker%20Compose-✓-2496ED.svg)](https://docker.com)
+[![Docker](https://img.shields.io/badge/Docker%20Compose-ready-2496ED.svg)](https://docker.com)
 
 Projet Data Engineering complet démontrant la mise en place d'un pipeline de données
 de bout en bout sur les données Formula 1 — de l'ingestion au dashboard analytique.
@@ -94,7 +94,7 @@ dim_team ────┘
 - **XCom Airflow** : passage de contexte entre tâches (année, round GP)
 - **Vues PostgreSQL** : logique analytique centralisée, Streamlit ne fait que lire
 ## Status
-🚧 Active development — core pipeline operational, 
+Active development — core pipeline operational, 
 dashboard and orchestration in final testing
 
 

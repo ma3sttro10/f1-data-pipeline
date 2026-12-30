@@ -14,7 +14,6 @@ import streamlit as st
 # ── Configuration page ─────────────────────────────────────────
 st.set_page_config(
     page_title="F1 Data Pipeline — Portfolio",
-    page_icon="🏎️",
     layout="wide",
     initial_sidebar_state="expanded",
 )
@@ -92,7 +91,7 @@ def pit_strategy(year: int, gp_name: str) -> pd.DataFrame:
 
 
 # ── Sidebar ───────────────────────────────────────────────────
-st.sidebar.title("🏎️ F1 Data Pipeline")
+st.sidebar.title("F1 Data Pipeline")
 st.sidebar.markdown("_Portfolio Data Engineering_")
 
 results = load_table("race_results")
@@ -111,7 +110,7 @@ page = st.sidebar.radio(
 
 # ── Page 1 : Classement pilotes ───────────────────────────────
 if page == "Classement pilotes":
-    st.title(f"🏆 Classement Pilotes {selected_year or ''}")
+    st.title(f"Classement Pilotes {selected_year or ''}")
 
     if selected_year is None:
         data_missing_message()
@@ -154,7 +153,7 @@ if page == "Classement pilotes":
 
 # ── Page 2 : Stratégies pit stops ────────────────────────────
 elif page == "Stratégies pit stops":
-    st.title(f"🔧 Stratégies Pit Stops {selected_year or ''}")
+    st.title(f"Stratégies Pit Stops {selected_year or ''}")
 
     if selected_year is None:
         data_missing_message()
@@ -204,7 +203,7 @@ elif page == "Stratégies pit stops":
 
 # ── Page 3 : Comparaison pilotes ─────────────────────────────
 elif page == "Comparaison pilotes":
-    st.title(f"📊 Comparaison Pilotes {selected_year or ''}")
+    st.title(f"Comparaison Pilotes {selected_year or ''}")
 
     if selected_year is None:
         data_missing_message()
@@ -261,7 +260,7 @@ elif page == "Comparaison pilotes":
 
 # ── Page 4 : Info pipeline ────────────────────────────────────
 elif page == "Pipeline info":
-    st.title("🔧 Informations Pipeline")
+    st.title("Informations Pipeline")
 
     pits = load_table("pit_stops")
     if results.empty:
