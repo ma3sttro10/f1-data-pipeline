@@ -1,14 +1,15 @@
 """
 Dashboard F1 — Streamlit
-Visualise les données analytiques depuis PostgreSQL.
+Lit les donnees F1 depuis des fichiers Parquet locaux (data/).
+Aucune base de donnees requise : deployable tel quel sur Streamlit Cloud.
+Source des donnees : API Jolpica (compatible Ergast). Voir scripts/build_dataset.py.
 """
 
-import os
-import streamlit as st
+from pathlib import Path
+
 import pandas as pd
 import plotly.express as px
-import plotly.graph_objects as go
-from sqlalchemy import create_engine, text
+import streamlit as st
 
 # ── Configuration page ─────────────────────────────────────────
 st.set_page_config(
@@ -18,54 +19,113 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-# ── Connexion PostgreSQL (cachée = une seule connexion) ────────
-@st.cache_resource
-def get_engine():
-    url = (
-        f"postgresql+psycopg2://"
-        f"{os.environ['POSTGRES_USER']}:{os.environ['POSTGRES_PASSWORD']}"
-        f"@{os.environ.get('POSTGRES_HOST', 'localhost')}:5432/"
-        f"{os.environ['POSTGRES_DB']}"
-    )
-    return create_engine(url)
+DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 
-@st.cache_data(ttl=300)  # Cache 5 minutes (évite les requêtes répétées)
-def query(sql: str, **params) -> pd.DataFrame:
-    with get_engine().connect() as conn:
-        return pd.read_sql(text(sql), conn, params=params)
+
+# ── Chargement des donnees (cache) ─────────────────────────────
+@st.cache_data(ttl=600)
+def load_table(name: str) -> pd.DataFrame:
+    """Charge un fichier Parquet du dossier data/. DataFrame vide si absent."""
+    path = DATA_DIR / f"{name}.parquet"
+    if not path.exists():
+        return pd.DataFrame()
+    return pd.read_parquet(path)
+
+
+def data_missing_message() -> None:
+    st.warning(
+        "Aucune donnee trouvee dans `data/`. "
+        "Lance d'abord le script d'ingestion :\n\n"
+        "```\npython scripts/build_dataset.py\n```"
+    )
+
+
+# ── Agregations analytiques (equivalent des vues SQL) ──────────
+@st.cache_data(ttl=600)
+def driver_standings(year: int) -> pd.DataFrame:
+    df = load_table("race_results")
+    if df.empty:
+        return df
+    df = df[df["year"] == year]
+    standings = (
+        df.groupby("driver_id")
+        .agg(
+            driver_name=("driver_name", "first"),
+            team=("team", "last"),
+            total_points=("points", "sum"),
+            wins=("is_winner", "sum"),
+            points_finishes=("is_points_finish", "sum"),
+        )
+        .reset_index()
+        .sort_values("total_points", ascending=False)
+    )
+    standings.insert(0, "championship_rank", range(1, len(standings) + 1))
+    return standings
+
+
+@st.cache_data(ttl=600)
+def pit_strategy(year: int, gp_name: str) -> pd.DataFrame:
+    df = load_table("pit_stops")
+    if df.empty:
+        return df
+    df = df[(df["year"] == year) & (df["gp_name"] == gp_name)].copy()
+    # Ergast renvoie parfois des durees aberrantes (drive-through, anomalies).
+    valid = df["pit_duration_sec"].between(1, 120)
+    df_valid = df[valid]
+    strategy = (
+        df.groupby("driver_id")
+        .agg(total_stops=("stop_number", "max"))
+        .reset_index()
+    )
+    durations = (
+        df_valid.groupby("driver_id")
+        .agg(
+            avg_pit_duration_sec=("pit_duration_sec", "mean"),
+            fastest_pit_sec=("pit_duration_sec", "min"),
+        )
+        .reset_index()
+    )
+    strategy = strategy.merge(durations, on="driver_id", how="left")
+    strategy["avg_pit_duration_sec"] = strategy["avg_pit_duration_sec"].round(2)
+    strategy["fastest_pit_sec"] = strategy["fastest_pit_sec"].round(2)
+    return strategy.sort_values(["total_stops", "avg_pit_duration_sec"])
 
 
 # ── Sidebar ───────────────────────────────────────────────────
 st.sidebar.title("🏎️ F1 Data Pipeline")
 st.sidebar.markdown("_Portfolio Data Engineering_")
 
-years = query("SELECT DISTINCT year FROM fact_race_result ORDER BY year DESC")
-selected_year = st.sidebar.selectbox("Saison", years["year"].tolist(), index=0)
+results = load_table("race_results")
+selected_year = None
+if not results.empty:
+    seasons = sorted(results["year"].unique(), reverse=True)
+    selected_year = st.sidebar.selectbox("Saison", seasons, index=0)
+else:
+    st.sidebar.warning("Aucune saison chargee.")
 
 page = st.sidebar.radio(
     "Navigation",
-    ["Classement pilotes", "Stratégies pit stops", "Comparaison pilotes", "Pipeline info"]
+    ["Classement pilotes", "Stratégies pit stops", "Comparaison pilotes", "Pipeline info"],
 )
 
 
 # ── Page 1 : Classement pilotes ───────────────────────────────
 if page == "Classement pilotes":
-    st.title(f"🏆 Classement Pilotes {selected_year}")
+    st.title(f"🏆 Classement Pilotes {selected_year or ''}")
 
-    standings = query(
-        "SELECT * FROM vw_driver_standings WHERE year = :year ORDER BY championship_rank",
-        year=selected_year
-    )
+    if selected_year is None:
+        data_missing_message()
+        st.stop()
 
+    standings = driver_standings(selected_year)
     if standings.empty:
-        st.warning("Aucune donnée disponible pour cette saison.")
+        st.warning("Aucune donnee disponible pour cette saison.")
     else:
         col1, col2, col3 = st.columns(3)
-        col1.metric("Champion",     standings.iloc[0]["driver_name"])
-        col2.metric("Points max",   standings.iloc[0]["total_points"])
-        col3.metric("Victoires",    standings.iloc[0]["wins"])
+        col1.metric("Champion", standings.iloc[0]["driver_name"])
+        col2.metric("Points max", int(standings.iloc[0]["total_points"]))
+        col3.metric("Victoires", int(standings.iloc[0]["wins"]))
 
-        # Bar chart
         fig = px.bar(
             standings.head(10),
             x="driver_name", y="total_points",
@@ -77,15 +137,15 @@ if page == "Classement pilotes":
         fig.update_layout(showlegend=False)
         st.plotly_chart(fig, use_container_width=True)
 
-        # Tableau détaillé
         st.dataframe(
-            standings[["championship_rank", "driver_name", "total_points", "wins", "points_finishes"]]
+            standings[["championship_rank", "driver_name", "team", "total_points", "wins", "points_finishes"]]
             .rename(columns={
                 "championship_rank": "#",
                 "driver_name": "Pilote",
+                "team": "Écurie",
                 "total_points": "Points",
                 "wins": "Victoires",
-                "points_finishes": "Top 10",
+                "points_finishes": "Arrivées dans les points",
             }),
             hide_index=True,
             use_container_width=True,
@@ -94,138 +154,140 @@ if page == "Classement pilotes":
 
 # ── Page 2 : Stratégies pit stops ────────────────────────────
 elif page == "Stratégies pit stops":
-    st.title(f"🔧 Stratégies Pit Stops {selected_year}")
+    st.title(f"🔧 Stratégies Pit Stops {selected_year or ''}")
 
-    gps = query(
-        "SELECT DISTINCT gp_name FROM fact_pit_stop WHERE year = :year ORDER BY gp_name",
-        year=selected_year
-    )
-    if gps.empty:
-        st.warning("Pas de données pit stops disponibles.")
-    else:
-        selected_gp = st.selectbox("Grand Prix", gps["gp_name"].tolist())
+    if selected_year is None:
+        data_missing_message()
+        st.stop()
 
-        strategy = query(
-            """
-            SELECT *
-            FROM vw_pit_stop_strategy
-            WHERE year = :year AND gp_name = :gp
-            ORDER BY total_stops, avg_pit_duration_sec
-            """,
-            year=selected_year, gp=selected_gp
+    pits = load_table("pit_stops")
+    pits_year = pits[pits["year"] == selected_year] if not pits.empty else pits
+    if pits_year.empty:
+        st.warning("Pas de données pit stops disponibles pour cette saison.")
+        st.stop()
+
+    gp_list = sorted(pits_year["gp_name"].unique())
+    selected_gp = st.selectbox("Grand Prix", gp_list)
+    strategy = pit_strategy(selected_year, selected_gp)
+
+    if strategy.empty:
+        st.warning("Aucune donnée pit stop pour ce Grand Prix.")
+        st.stop()
+
+    col1, col2 = st.columns(2)
+    with col1:
+        st.subheader("Durée moyenne des arrêts")
+        fig = px.bar(
+            strategy.dropna(subset=["avg_pit_duration_sec"]).head(20),
+            x="driver_id", y="avg_pit_duration_sec",
+            color="total_stops",
+            title="Durée pit stop par pilote (secondes)",
+            labels={"driver_id": "Pilote", "avg_pit_duration_sec": "Durée moy. (s)", "total_stops": "Arrêts"},
+            color_continuous_scale="Blues",
         )
+        st.plotly_chart(fig, use_container_width=True)
 
-        col1, col2 = st.columns(2)
-
-        with col1:
-            st.subheader("Durée moyenne des arrêts")
-            fig = px.bar(
-                strategy.head(20),
-                x="driver_id", y="avg_pit_duration_sec",
-                color="total_stops",
-                title="Durée pit stop par pilote (secondes)",
-                labels={"driver_id": "Pilote", "avg_pit_duration_sec": "Durée moy. (s)"},
-                color_continuous_scale="Blues",
-            )
-            st.plotly_chart(fig, use_container_width=True)
-
-        with col2:
-            st.subheader("Stratégies pneumatiques")
-            st.dataframe(
-                strategy[["driver_id", "total_stops", "fastest_pit_sec", "tyre_strategy"]]
-                .rename(columns={
-                    "driver_id": "Pilote",
-                    "total_stops": "Arrêts",
-                    "fastest_pit_sec": "Meilleur arrêt (s)",
-                    "tyre_strategy": "Stratégie",
-                }),
-                hide_index=True,
-                use_container_width=True,
-            )
+    with col2:
+        st.subheader("Détail par pilote")
+        st.dataframe(
+            strategy[["driver_id", "total_stops", "avg_pit_duration_sec", "fastest_pit_sec"]]
+            .rename(columns={
+                "driver_id": "Pilote",
+                "total_stops": "Arrêts",
+                "avg_pit_duration_sec": "Durée moy. (s)",
+                "fastest_pit_sec": "Meilleur arrêt (s)",
+            }),
+            hide_index=True,
+            use_container_width=True,
+        )
 
 
 # ── Page 3 : Comparaison pilotes ─────────────────────────────
 elif page == "Comparaison pilotes":
-    st.title(f"📊 Comparaison Pilotes {selected_year}")
+    st.title(f"📊 Comparaison Pilotes {selected_year or ''}")
 
-    all_drivers = query(
-        "SELECT DISTINCT driver_id FROM fact_race_result WHERE year = :year ORDER BY driver_id",
-        year=selected_year
-    )["driver_id"].tolist()
+    if selected_year is None:
+        data_missing_message()
+        st.stop()
+
+    df_year = results[results["year"] == selected_year]
+    all_drivers = sorted(df_year["driver_id"].unique())
+    if not all_drivers:
+        st.warning("Aucune donnée pilote pour cette saison.")
+        st.stop()
 
     col1, col2 = st.columns(2)
     driver1 = col1.selectbox("Pilote A", all_drivers, index=0)
-    driver2 = col2.selectbox("Pilote B", all_drivers, index=min(1, len(all_drivers)-1))
+    driver2 = col2.selectbox("Pilote B", all_drivers, index=min(1, len(all_drivers) - 1))
 
     if driver1 == driver2:
         st.warning("Sélectionne deux pilotes différents.")
-    else:
-        comparison_sql = """
-            SELECT
-                round,
-                gp_name,
-                driver_id,
-                position,
-                points
-            FROM fact_race_result
-            WHERE year = :year
-              AND driver_id IN (:d1, :d2)
-            ORDER BY round
-        """
-        df = query(comparison_sql, year=selected_year, d1=driver1, d2=driver2)
+        st.stop()
 
-        fig = px.line(
-            df, x="round", y="points",
-            color="driver_id",
-            markers=True,
-            title=f"Points par GP — {driver1} vs {driver2}",
-            labels={"round": "GP #", "points": "Points", "driver_id": "Pilote"},
-            color_discrete_sequence=["#E10600", "#1E41FF"],
-        )
-        st.plotly_chart(fig, use_container_width=True)
+    df = df_year[df_year["driver_id"].isin([driver1, driver2])].sort_values("round")
 
-        # Radar chart (positions moyennes, victoires, etc.)
-        stats = (
-            df.groupby("driver_id").agg(
-                avg_position=("position", "mean"),
-                total_points=("points", "sum"),
-                wins=("position", lambda x: (x == 1).sum()),
-                podiums=("position", lambda x: (x <= 3).sum()),
-            )
-            .reset_index()
+    fig = px.line(
+        df, x="round", y="points",
+        color="driver_id",
+        markers=True,
+        title=f"Points par GP — {driver1} vs {driver2}",
+        labels={"round": "GP #", "points": "Points", "driver_id": "Pilote"},
+        color_discrete_sequence=["#E10600", "#1E41FF"],
+    )
+    st.plotly_chart(fig, use_container_width=True)
+
+    stats = (
+        df.groupby("driver_id").agg(
+            avg_position=("position", "mean"),
+            total_points=("points", "sum"),
+            wins=("is_winner", "sum"),
+            podiums=("position", lambda x: (x <= 3).sum()),
         )
-        st.dataframe(stats, hide_index=True, use_container_width=True)
+        .reset_index()
+    )
+    stats["avg_position"] = stats["avg_position"].round(1)
+    st.dataframe(
+        stats.rename(columns={
+            "driver_id": "Pilote",
+            "avg_position": "Position moy.",
+            "total_points": "Points",
+            "wins": "Victoires",
+            "podiums": "Podiums",
+        }),
+        hide_index=True,
+        use_container_width=True,
+    )
 
 
 # ── Page 4 : Info pipeline ────────────────────────────────────
 elif page == "Pipeline info":
     st.title("🔧 Informations Pipeline")
 
-    counts = query("""
-        SELECT
-            (SELECT COUNT(*) FROM fact_race_result) AS nb_race_results,
-            (SELECT COUNT(*) FROM fact_pit_stop)    AS nb_pit_stops,
-            (SELECT COUNT(*) FROM fact_weather)     AS nb_weather,
-            (SELECT COUNT(*) FROM dim_driver)       AS nb_drivers,
-            (SELECT COUNT(*) FROM dim_circuit)      AS nb_circuits
-    """)
+    pits = load_table("pit_stops")
+    if results.empty:
+        data_missing_message()
+        st.stop()
 
-    c1, c2, c3, c4, c5 = st.columns(5)
-    c1.metric("Résultats courses", counts.iloc[0]["nb_race_results"])
-    c2.metric("Pit stops",         counts.iloc[0]["nb_pit_stops"])
-    c3.metric("Points météo",      counts.iloc[0]["nb_weather"])
-    c4.metric("Pilotes",           counts.iloc[0]["nb_drivers"])
-    c5.metric("Circuits",          counts.iloc[0]["nb_circuits"])
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Résultats courses", len(results))
+    c2.metric("Pit stops", len(pits))
+    c3.metric("Pilotes", results["driver_id"].nunique())
+    c4.metric("Grands Prix", results.groupby("year")["round"].nunique().sum())
 
     st.markdown("---")
     st.subheader("Stack technique")
     stack = {
-        "Ingestion": "FastF1 3.3 → Apache Kafka 7.5",
-        "Traitement": "Apache Spark 3.5",
-        "Orchestration": "Apache Airflow 2.8",
-        "Stockage": "PostgreSQL 15 (schéma en étoile)",
-        "Visualisation": "Streamlit 1.32 + Plotly",
-        "Infra": "Docker Compose",
+        "Ingestion": "API Jolpica (Ergast) → Parquet",
+        "Traitement": "pandas (agrégations analytiques)",
+        "Stockage": "Parquet (data/)",
+        "Visualisation": "Streamlit + Plotly",
+        "Déploiement": "Streamlit Community Cloud",
     }
     for layer, tech in stack.items():
         st.markdown(f"**{layer}** — `{tech}`")
+
+    st.caption(
+        "Pipeline batch complet (Kafka → Spark → Airflow → PostgreSQL) disponible "
+        "via Docker Compose pour l'exécution locale ; le dashboard déployé lit un "
+        "instantané Parquet pour rester autonome."
+    )
